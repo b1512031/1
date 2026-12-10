@@ -1,0 +1,470 @@
+
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>人體骨架即時偵測</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: "Noto Sans TC", sans-serif;
+  background: #101827;
+  color: white;
+  text-align: center;
+}
+
+header {
+  padding: 20px;
+  background: #1e293b;
+}
+
+h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.subtitle {
+  color: #cbd5e1;
+  font-size: 14px;
+}
+
+.container {
+  width: 95%;
+  max-width: 1000px;
+  margin: 20px auto;
+}
+
+.camera-box {
+  position: relative;
+  width: 100%;
+  background: #000;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+video, canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+button {
+  margin: 15px 5px;
+  padding: 12px 24px;
+  border: none;
+  border-radius: 8px;
+  background: #0d9488;
+  color: white;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+button:disabled {
+  background: #64748b;
+  cursor: not-allowed;
+}
+
+.status {
+  margin: 12px;
+  color: #5eead4;
+}
+
+.info {
+  background: #1e293b;
+  padding: 15px;
+  border-radius: 10px;
+  margin-top: 15px;
+  text-align: left;
+}
+
+.legend {
+  display: flex;
+  justify-content: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin: 15px;
+}
+
+.legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.green {
+  background: #22c55e;
+}
+
+.gray {
+  background: #9ca3af;
+}
+
+#jointList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 15px;
+}
+
+.joint {
+  background: #334155;
+  padding: 9px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <h1>人體骨架即時偵測</h1>
+  <div class="subtitle">
+    MediaPipe Pose Landmarker｜COCO 17 關節點
+  </div>
+</header>
+
+<div class="container">
+
+  <div class="camera-box">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <button id="startBtn">開啟相機</button>
+  <button id="stopBtn" disabled>停止相機</button>
+
+  <div class="status" id="status">
+    尚未開啟相機
+  </div>
+
+  <div class="legend">
+    <span>
+      <i class="dot green"></i>
+      信心值 ≥ 0.5
+    </span>
+    <span>
+      <i class="dot gray"></i>
+      信心值 < 0.5
+    </span>
+  </div>
+
+  <div class="info">
+    <strong>COCO 17 關節點資訊</strong>
+    <div id="jointList">
+      等待人體偵測...
+    </div>
+  </div>
+
+</div>
+
+<script type="module">
+
+import {
+  PoseLandmarker,
+  FilesetResolver
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const startBtn = document.getElementById("startBtn");
+const stopBtn = document.getElementById("stopBtn");
+const statusText = document.getElementById("status");
+const jointList = document.getElementById("jointList");
+
+let poseLandmarker = null;
+let cameraStream = null;
+let running = false;
+let lastVideoTime = -1;
+
+const cocoJoints = [
+  { id: 0, name: "鼻子", mp: 0 },
+  { id: 1, name: "左眼", mp: 2 },
+  { id: 2, name: "右眼", mp: 5 },
+  { id: 3, name: "左耳", mp: 7 },
+  { id: 4, name: "右耳", mp: 8 },
+  { id: 5, name: "左肩", mp: 11 },
+  { id: 6, name: "右肩", mp: 12 },
+  { id: 7, name: "左手肘", mp: 13 },
+  { id: 8, name: "右手肘", mp: 14 },
+  { id: 9, name: "左手腕", mp: 15 },
+  { id: 10, name: "右手腕", mp: 16 },
+  { id: 11, name: "左髖", mp: 23 },
+  { id: 12, name: "右髖", mp: 24 },
+  { id: 13, name: "左膝", mp: 25 },
+  { id: 14, name: "右膝", mp: 26 },
+  { id: 15, name: "左腳踝", mp: 27 },
+  { id: 16, name: "右腳踝", mp: 28 }
+];
+
+const connections = [
+  [0, 1], [0, 2],
+  [1, 3], [2, 4],
+  [5, 6],
+  [5, 7], [7, 9],
+  [6, 8], [8, 10],
+  [5, 11], [6, 12],
+  [11, 12],
+  [11, 13], [13, 15],
+  [12, 14], [14, 16]
+];
+
+async function loadModel() {
+
+  statusText.textContent = "正在載入人體偵測模型...";
+
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+  );
+
+  poseLandmarker = await PoseLandmarker.createFromOptions(
+    vision,
+    {
+      baseOptions: {
+        modelAssetPath:
+          "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+        delegate: "GPU"
+      },
+
+      runningMode: "VIDEO",
+      numPoses: 1,
+      minPoseDetectionConfidence: 0.5,
+      minPosePresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    }
+  );
+}
+
+async function startCamera() {
+
+  try {
+
+    startBtn.disabled = true;
+
+    if (!poseLandmarker) {
+      await loadModel();
+    }
+
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: "user",
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      },
+      audio: false
+    });
+
+    video.srcObject = cameraStream;
+
+    await new Promise(resolve => {
+      video.onloadedmetadata = resolve;
+    });
+
+    await video.play();
+
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+
+    running = true;
+
+    stopBtn.disabled = false;
+    statusText.textContent = "相機已啟動，正在偵測人體...";
+
+    requestAnimationFrame(detectPose);
+
+  } catch (error) {
+
+    console.error(error);
+
+    statusText.textContent =
+      "無法啟動相機：" + error.message;
+
+    if (cameraStream) {
+      cameraStream.getTracks().forEach(track => track.stop());
+      cameraStream = null;
+    }
+
+    video.srcObject = null;
+    startBtn.disabled = false;
+  }
+}
+
+function detectPose() {
+
+  if (!running) return;
+
+  if (video.readyState >= 2 &&
+      video.currentTime !== lastVideoTime) {
+
+    lastVideoTime = video.currentTime;
+
+    const result = poseLandmarker.detectForVideo(
+      video,
+      performance.now()
+    );
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (result.landmarks && result.landmarks.length > 0) {
+
+      const landmarks = result.landmarks[0];
+
+      drawSkeleton(landmarks);
+
+      statusText.textContent = "已偵測到人體";
+
+    } else {
+
+      jointList.textContent = "尚未偵測到人體";
+      statusText.textContent = "未偵測到人體";
+    }
+  }
+
+  requestAnimationFrame(detectPose);
+}
+
+function drawSkeleton(landmarks) {
+
+  const points = cocoJoints.map(joint => {
+
+    const point = landmarks[joint.mp];
+
+    return {
+      ...joint,
+      x: point.x * canvas.width,
+      y: point.y * canvas.height,
+      confidence: point.visibility ?? 0
+    };
+
+  });
+
+  connections.forEach(([a, b]) => {
+
+    const p1 = points[a];
+    const p2 = points[b];
+
+    if (p1.confidence < 0.5 ||
+        p2.confidence < 0.5) return;
+
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+  });
+
+  points.forEach(point => {
+
+    const color =
+      point.confidence >= 0.5
+        ? "#22c55e"
+        : "#9ca3af";
+
+    ctx.beginPath();
+
+    ctx.arc(
+      point.x,
+      point.y,
+      6,
+      0,
+      Math.PI * 2
+    );
+
+    ctx.fillStyle = color;
+    ctx.fill();
+
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillStyle = color;
+
+    ctx.fillText(
+      `${point.id} ${point.name} ${point.confidence.toFixed(2)}`,
+      point.x + 9,
+      point.y - 9
+    );
+
+  });
+
+  jointList.innerHTML = "";
+
+  points.forEach(point => {
+
+    const item = document.createElement("div");
+
+    item.className = "joint";
+
+    const color =
+      point.confidence >= 0.5
+        ? "#22c55e"
+        : "#9ca3af";
+
+    item.innerHTML = `
+      <span style="color:${color}">
+        ${point.id}. ${point.name}
+      </span>
+      <br>
+      信心值：${point.confidence.toFixed(2)}
+    `;
+
+    jointList.appendChild(item);
+
+  });
+
+}
+
+function stopCamera() {
+
+  running = false;
+
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+  }
+
+  video.srcObject = null;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  jointList.textContent = "等待人體偵測...";
+
+  statusText.textContent = "相機已停止";
+
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+
+}
+
+startBtn.addEventListener("click", startCamera);
+stopBtn.addEventListener("click", stopCamera);
+
+</script>
+
+</body>
+</html>
